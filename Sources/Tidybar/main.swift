@@ -1,0 +1,11 @@
+#if os(macOS)
+import AppKit
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.accessory) // pas d'icône dans le Dock
+app.run()
+#else
+print("Tidybar ne fonctionne que sur macOS.")
+#endif

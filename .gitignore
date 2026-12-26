@@ -1,0 +1,10 @@
+# Fabriqué par build.sh et install.sh : se refait tout seul
+.build/
+Tidybar.app/
+
+# Réglages propres à ce Mac
+.claude/
+.DS_Store
+
+# Notes de travail, propres à ce Mac. La version pour tous : NOTES.md
+CLAUDE.md
