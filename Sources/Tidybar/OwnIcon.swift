@@ -59,8 +59,24 @@ final class OwnIcon: NSObject, NSMenuDelegate {
         item.button?.image = Self.dots(length: nil)
         NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: nil, queue: nil) { [weak self] note in
             guard let self, let window = self.item.button?.window, note.object as? NSWindow === window else { return }
+            self.laidAt = Date()
+            self.noteSlide()
             self.onMove()
         }
+    }
+
+    /// Dernière fois que macOS a changé la place ou la taille de notre icône. La flèche arrive à la sienne 0,4 s plus tard.
+    private(set) var laidAt = Date.distantPast
+    /// Dernière fois que macOS a fait glisser les icônes sans qu'on le demande : une pastille est arrivée à droite de la nôtre, ou en est partie. macOS donne tout de suite
+    /// la place finale, mais l'animation dure un tiers de seconde.
+    private(set) var slidAt = Date.distantPast
+    /// Vrai si les icônes ont pu bouger depuis moins d'une seconde.
+    var wasMoving: Bool { Date().timeIntervalSince(max(laidAt, changedAt)) < 1 }
+    private var lastMidX: CGFloat?
+    private func noteSlide() {
+        let now = midX
+        if let now, let last = lastMidX, isChanging == false, (1..<100).contains(abs(now - last)) { slidAt = Date() }
+        lastMidX = now
     }
 
     // MARK: - Barre cachée, en plein écran

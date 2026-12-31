@@ -52,6 +52,17 @@ enum Glass {
         return layer
     }
 
+    /// Deux couches qui remplacent tout un morceau de la barre par les couleurs de son haut et de son bas (voir `BandLens`).
+    static func bands(_ lens: BandLens, _ frame: CGRect, group: String, in space: CGColorSpace) -> [CALayer] {
+        [(lens.top, lens.reach, "haut"), (lens.bottom, -lens.reach, "bas")].compactMap { map, amount, name in
+            guard let layer = bent(frame, group: group + "." + name, map: BarCamera.image(from: map, in: space), amount: amount),
+                  let source = layer.sublayers?.first else { return nil }
+            source.contentsScale = lens.scale
+            source.contentsCenter = lens.center   // étirer le milieu, pas les bords fondus
+            return layer
+        }
+    }
+
     static func withoutAnimation(_ change: () -> Void) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -88,13 +99,26 @@ final class LensView: NSView {
     func clear() { Glass.withoutAnimation { layer?.sublayers = nil } }
 }
 
-/// Cache la flèche pendant qu'elle glisse : une icône vient d'arriver à sa droite, ou d'en partir. On ne sait pas où elle est à chaque image.
-/// Le verre efface donc tout trait fin, où qu'il soit : il garde partout le plus sombre du fond et du même fond décalé de 3 points (le plus
-/// clair, si la flèche est foncée). Les points glissent par-dessus.
+/// Cache la flèche pendant qu'elle glisse : une icône vient d'arriver à sa droite, ou d'en partir. Un verre glisse avec elle. Il efface tout trait
+/// fin, car on ne sait où elle est qu'à quelques points près : il garde partout le plus sombre du fond et de ce même fond pris un peu plus loin, à
+/// gauche et à droite (le plus clair, si la flèche est foncée). Les points sont par-dessus.
 final class SlideCover {
-    /// macOS met 280 à 365 ms.
-    static let duration = 0.4
+    /// Au bout de ce temps, la flèche est presque arrivée : à un cinquième de point.
+    static let duration = 0.35
+    /// Et là, tout à fait. Avant, le cache habituel laisserait voir le bout de sa pointe : macOS la pose entre deux points de l'écran.
+    static let settling = 0.7
     var onClick: () -> Void = {}
+
+    /// Plus qu'un trait de la flèche, qui fait 3,5 points de large. Ses deux chevrons sont à 5,5 points l'un de l'autre : à gauche du premier et à droite du
+    /// second, il n'y a que le fond.
+    private static let reach: CGFloat = 4.5
+    /// La flèche part à peu près au moment où notre icône apprend qu'elle a bougé ; à l'écran, on la voit partir 5 à 30 ms plus tard.
+    private static let delay = 0.015
+    /// Ce que le verre efface de plus de chaque côté, car ce retard varie : la flèche avance de 3 points par image. Plus large, il toucherait la pastille
+    /// à gauche, et l'icône suivante à droite.
+    private static let slack: CGFloat = 8
+    /// Place prête de chaque côté : la flèche glisse d'habitude de 35 points.
+    private static let room: CGFloat = 45
 
     private let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
     private let view = ClickView()
@@ -108,34 +132,69 @@ final class SlideCover {
         panel.contentView = view
     }
 
-    /// `from` et `to` : places du cache, à l'écran (origine en haut à gauche). `isLight` : la flèche est claire, en ce moment.
+    /// `from` et `to` : places du cache, à l'écran (origine en haut à gauche) ; la même si la flèche va bientôt partir : le verre l'attend. `isLight` : elle
+    /// est claire, en ce moment.
     func show(from: CGRect, to: CGRect, lens: ArrowLens, isLight: Bool, in space: CGColorSpace, desktop: UInt64?) {
-        let area = from.union(to).insetBy(dx: -4, dy: 0)
-        zone = panel.isVisible ? zone.union(area) : area   // la flèche repart parfois avant d'être arrivée
-        let whole = CGRect(origin: .zero, size: zone.size)
-        let shift = CGImage.one([1, 0, 1, 1], in: space)   // partout : prendre la couleur 3 points plus loin
+        let margin = Self.reach + Self.slack
+        let area = from.union(to).insetBy(dx: -margin, dy: 0)
+        // Assez large pour que la fenêtre n'ait pas à bouger avec le verre.
+        if panel.isVisible == false || zone.contains(area) == false {
+            zone = from.union(to).insetBy(dx: -Self.room, dy: 0).union(panel.isVisible ? zone : area)
+        }
+        // Il ne change rien sur ses deux bords, mais il lui faut les voir : c'est là qu'il prend ses couleurs.
+        let whole = CGRect(x: 0, y: 0, width: to.width + 2 * margin, height: to.height)
+        let map = CGImage.band(width: whole.width * lens.scale, edge: Self.reach * lens.scale, in: space)
         guard let ground = Glass.plain(whole, group: "tidybar.glisse"),
-              let moved = Glass.bent(whole, group: "tidybar.glisse", map: shift, amount: 3.3) else { return }
-        moved.compositingFilter = isLight ? "darkenBlendMode" : "lightenBlendMode"
+              let left = Glass.bent(whole, group: "tidybar.glisse", map: map, amount: -Self.reach),
+              let right = Glass.bent(whole, group: "tidybar.glisse", map: map, amount: Self.reach) else { return }
+        for moved in [left, right] { moved.compositingFilter = isLight ? "darkenBlendMode" : "lightenBlendMode" }
 
         let dots = CAShapeLayer(), path = CGMutablePath()
-        for circle in Dots.circles(around: CGPoint(x: lens.center.x, y: to.height - lens.center.y)) { path.addEllipse(in: circle) }
+        for circle in Dots.circles(around: CGPoint(x: lens.center.x + margin, y: to.height - lens.center.y)) { path.addEllipse(in: circle) }
         dots.path = path
         dots.contentsScale = lens.scale
         // La couleur vient de la photo de la flèche, sauf si le fond d'écran a changé depuis.
         let color = isLight == lens.isLight ? lens.color.map { CGFloat($0) / 255 } : Array(repeating: isLight ? 0.92 : 0.12, count: 3)
         dots.fillColor = CGColor(colorSpace: space, components: color + [1])
-        dots.position = CGPoint(x: to.minX - zone.minX, y: 0)
-        let slide = CABasicAnimation(keyPath: "position.x")
-        slide.fromValue = from.minX - zone.minX
-        slide.duration = 0.33
-        slide.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        dots.add(slide, forKey: nil)
         dots.isHidden = lens.ink == nil
-        Glass.withoutAnimation { view.layer?.sublayers = [ground, moved, dots] }
-        panel.setFrame(ArrowCoverGeometry.cocoaFrame(fromCG: zone, primaryHeight: NSScreen.screens.first?.frame.height ?? 0), display: false)
-        panel.orderFrontRegardless()
-        if let desktop { Desktops.put(panel, in: desktop) }   // sinon elle peut revenir là où elle a servi la dernière fois
+
+        let glass = CALayer()
+        glass.anchorPoint = .zero
+        glass.bounds = whole
+        glass.position = CGPoint(x: to.minX - margin - zone.minX, y: 0)
+        glass.sublayers = [ground, left, right, dots]
+        if from != to {
+            // Une icône qui se change en pastille, ou en revient, paraît juste là où la flèche passe : à côté d'un trait, il n'y a alors plus que cette
+            // icône. Tant que tout bouge, prendre donc les couleurs en haut et en bas de la barre. Ensuite, le verre respecte mieux le fond d'écran.
+            let bands = BandLens(height: to.height, scale: lens.scale).map { Glass.bands($0, whole, group: "tidybar.glisse", in: space) } ?? []
+            for band in bands {
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = 1
+                fade.toValue = 0
+                fade.beginTime = CACurrentMediaTime() + 0.45
+                fade.duration = 0.1
+                fade.fillMode = .backwards
+                band.opacity = 0
+                band.add(fade, forKey: nil)
+            }
+            glass.sublayers = [ground, left, right] + bands + [dots]
+            let slide = CASpringAnimation(keyPath: "position.x")
+            slide.fromValue = from.minX - margin - zone.minX
+            slide.stiffness = BarSpring.speed * BarSpring.speed
+            slide.damping = 2 * BarSpring.damping * BarSpring.speed
+            slide.duration = Self.settling
+            slide.beginTime = CACurrentMediaTime() + Self.delay
+            slide.fillMode = .backwards
+            glass.add(slide, forKey: nil)
+        }
+        Glass.withoutAnimation { view.layer?.sublayers = [glass] }
+        let frame = ArrowCoverGeometry.cocoaFrame(fromCG: zone, primaryHeight: NSScreen.screens.first?.frame.height ?? 0)
+        if panel.frame != frame { panel.setFrame(frame, display: false) }
+        if panel.isVisible == false {
+            panel.orderFrontRegardless()
+            if let desktop { Desktops.put(panel, in: desktop) }   // sinon elle peut revenir là où elle a servi la dernière fois
+        }
+        CATransaction.flush()   // tout de suite : une liste est peut-être en train de s'ouvrir, et retiendrait tout
     }
 
     /// Montre cette fenêtre, mais derrière le verre s'il est là : il efface ses points comme la flèche, et montre les siens à la place.
@@ -158,13 +217,16 @@ final class ClickView: NSView {
 }
 
 private extension CGImage {
-    /// Une image d'une seule couleur.
-    static func one(_ parts: [CGFloat], in space: CGColorSpace) -> CGImage? {
-        guard let context = CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16, space: space,
+    /// Une carte qui décale tout de la même distance, sauf sur ses deux bords.
+    static func band(width: CGFloat, edge: CGFloat, in space: CGColorSpace) -> CGImage? {
+        let size = CGSize(width: width.rounded(), height: 4)
+        guard let context = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0, space: space,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let color = CGColor(colorSpace: space, components: parts) else { return nil }
-        context.setFillColor(color)
-        context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+              let still = CGColor(colorSpace: space, components: [0, 0, 1, 1]), let moved = CGColor(colorSpace: space, components: [1, 0, 1, 1]) else { return nil }
+        context.setFillColor(still)
+        context.fill(CGRect(origin: .zero, size: size))
+        context.setFillColor(moved)
+        context.fill(CGRect(origin: .zero, size: size).insetBy(dx: edge.rounded(), dy: 0))
         return context.makeImage()
     }
 }

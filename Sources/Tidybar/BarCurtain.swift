@@ -9,12 +9,16 @@ import TidybarCore
 final class BarCurtain {
     private let panel: NSPanel
     private let shield = MouseShield()
+    /// Clic retenu par la protection de la souris.
+    var onClick: () -> Void { get { shield.onClick } set { shield.onClick = newValue } }
     private var held: ClosedRange<CGFloat>?  // là où des icônes sont sorties, ou peuvent sortir
     private var gap: ClosedRange<CGFloat>?   // l'ouverture, sur l'icône visée
     private let view = CurtainView()
     private var turn = 0
     private var limit = Date.distantPast
-    var isUp: Bool { panel.isVisible }
+    private var isOld = false
+    private(set) var isFading = false
+    var isUp: Bool { panel.isVisible && isFading == false }
     /// Vrai s'il cache toute la barre, et non un morceau.
     var coversAll: Bool { isUp && view.zone == nil }
 
@@ -50,10 +54,13 @@ final class BarCurtain {
         return await BarCamera.capture(strip, .screen)
     }
 
-    /// `icons` : là où des icônes peuvent sortir. Le reste de la barre, comme les menus de l'app et les « … », reste cliquable.
-    func show(_ image: CGImage, over strip: CGRect, icons: ClosedRange<CGFloat>?) {
+    /// `icons` : là où des icônes peuvent sortir. Le reste de la barre, comme les menus de l'app et les « … », reste cliquable. `isOld` : la barre va changer
+    /// derrière cette image. Le rideau s'effacera alors en fondu.
+    func show(_ image: CGImage, over strip: CGRect, icons: ClosedRange<CGFloat>?, isOld: Bool = false) {
         guard let screen = NSScreen.screens.first else { return }
         turn += 1
+        if isFading { clear() }
+        self.isOld = isOld
         view.image = NSImage(cgImage: image, size: strip.size)
         view.zone = nil
         panel.setFrame(ArrowCoverGeometry.cocoaFrame(fromCG: strip, primaryHeight: screen.frame.height), display: true)
@@ -100,9 +107,27 @@ final class BarCurtain {
     }
 
     func hide() {
+        guard isFading == false else { return }
         turn += 1
         shield.hide()
+        guard isOld, isUp else { return clear() }
+        let mine = turn
+        isFading = true
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.2
+            panel.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            if let self, self.turn == mine { self.clear() }
+        })
+    }
+
+    private func clear() {
+        isFading = false
         panel.orderOut(nil)
+        NSAnimationContext.runAnimationGroup { context in   // arrête le fondu, s'il dure encore
+            context.duration = 0
+            panel.animator().alphaValue = 1
+        }
         view.image = nil
     }
 }

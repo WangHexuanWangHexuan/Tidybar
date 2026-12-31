@@ -63,7 +63,8 @@ Dès qu'une ligne est survolée 50 ms, la barre est préparée derrière le ride
   Tidybar a fait (`arrowsToFold`). Lire l'icône visée et la nôtre dans la même copie. Leur ordre ne dit rien des bureaux (mesuré avec trois) :
   `BarCopies` apprend laquelle est à chacun, d'après la place de notre icône. Les positions y sont arrondies : ne s'en servir que pour des écarts.
 - **La copie d'un bureau où l'utilisateur n'est pas retourné peut rester fausse pendant des heures**, et celle du bureau à l'écran peut ne donner presque
-  aucun nom d'app. Compter les apps ne dit donc pas laquelle croire : prendre celle où notre icône est à sa vraie place (`onScreen`). Sinon,
+  aucun nom d'app. S'il n'y a qu'un bureau, c'est la seule : cinq apps sur sept manquaient dans la liste le 30 décembre. Le nom vient maintenant du
+  système (`nameOf`). Compter les apps ne dit donc pas laquelle croire : prendre celle où notre icône est à sa vraie place (`onScreen`). Sinon,
   `recount` lit la mauvaise, attend 1,5 s à chaque ouverture, et Caffeine prend 650 ms au lieu de 230.
 - Écran verrouillé : la barre ne répond plus rien. Tidybar se remet en place toute seule au déverrouillage.
 - macOS annonce un changement de bureau (`activeSpaceDidChange`) 40 ms avant d'y mettre notre icône.
@@ -95,14 +96,18 @@ Dès qu'une ligne est survolée 50 ms, la barre est préparée derrière le ride
 - Quand une autre app passe devant, les icônes glissent 0,35 s par-dessus ses menus. `menuBarOwningApplication` retarde parfois : prendre
   `frontmostApplication` si c'est une app normale.
 - Flèche : identifiant `menu-bar-overflow-indicator`, suivi de `-expanded` quand elle est dépliée. L'arbre AX annonce l'état final tout
-  de suite, mais l'animation dure 350 à 365 ms pour déplier, 280 à 290 ms pour replier. Une icône d'app comme Caffeine, tout à gauche, n'est trouvée
+  de suite, mais l'animation dure 350 à 365 ms pour déplier, 280 à 290 ms pour replier, et la flèche ne s'arrête vraiment qu'après 0,76 s (voir le
+  ressort, plus bas). Une icône d'app comme Caffeine, tout à gauche, n'est trouvée
   par `AXUIElementCopyElementAtPosition` qu'à la fin : 300 à 390 ms, et 530 à 620 si la liste se ferme au même moment. Elle dépasse alors sa place de
   quelques points, et y revient. Ne pas abandonner avant : tout recommencer coûtait 500 ms à chaque bascule rapide.
 - **Notre icône, étirée à 160 points, ne tient plus à côté de l'encoche** : macOS la range derrière sa flèche avec tout ce qui est à sa
   gauche. C'est ce qui garde Météo cachée. Réduite à 1 point, Météo revient dans la barre sans toucher à la flèche. Avec le rideau,
   une icône est sortie en 70 à 150 ms.
-- **Place limitée** : au-delà de 510 à 540 points d'icônes cachées, la nôtre comprise, macOS en oublie. Elles reviennent quand la nôtre
-  rétrécit (`recount`). Dans les 0,3 à 0,7 s qui suivent un changement de taille, une lecture est incomplète.
+- **Place limitée** : au-delà de 505 à 540 points d'icônes cachées, la nôtre comprise, macOS oublie les plus à gauche, jamais la nôtre, la plus à
+  droite. Elles reviennent quand la nôtre rétrécit (`recount`). Jusqu'au 30 décembre, Tidybar cessait de s'étirer à cette limite : cacher deux ou
+  trois icônes de plus faisait revenir Météo dans la barre. Elle s'étire maintenant toujours. Vérifié avec six icônes témoins de plus : rien ne
+  revient, la liste est complète, et une app oubliée s'ouvre en 0,3 s. Dans les 0,3 à 0,7 s qui suivent un changement de taille, une lecture est
+  incomplète.
 - L'icône d'une app n'est pas toujours un bouton : Downie met un élément sans type, et le groupe de Caffeine n'en montre aucun à trois
   niveaux. Une app ne voit pas sa propre icône cachée (`AXExtrasMenuBar` vide).
 - Les éléments se repèrent par leur rang, et l'ordre change dès qu'une icône ou une pastille arrive. Un groupe est à macOS : vérifier à qui
@@ -112,11 +117,17 @@ Dès qu'une ligne est survolée 50 ms, la barre est préparée derrière le ride
   changements en 20 s au plus.
 - **Pastilles** (musique, « contournement des protections »…) : `AXLiveActivity`, identifiant `live-activity-pill-<app>`. Au moment où macOS
   en pose une, elle passe parfois pour une app : un programme d'Apple n'entre dans la liste que s'il est encore là 0,4 s plus tard.
+- **macOS annule tout ⌘-glisser simulé** dans la barre, 40 ms après son début, même si le bouton et ⌘ sont bien enfoncés pour lui (six façons
+  essayées le 30 décembre). Pour essayer une icône de plus à cacher, lancer une app témoin : son icône arrive tout à gauche.
 - L'utilisateur choisit ce qui est caché en glissant une icône avec ⌘, à droite ou à gauche de la nôtre (essayé avec une app témoin). La
   liste suit : une icône devenue visible la quitte (`isVisible`).
 - Les notifications de lancement de `NSWorkspace` ignorent les apps sans icône dans le Dock : observer `runningApplications`.
 
 ### Ouvrir
+- **Un ordre direct peut ne pas trouver son icône** quand toutes viennent d'être rangées : faute de place, macOS a oublié les plus à gauche. `recallIcons` les
+  fait revenir, toujours cachées, et l'ordre repart. Et si un ordre ne change rien au dessin d'un interrupteur, `checkOrder` retient qu'il veut un vrai clic.
+- **Un panneau qui a besoin de son icône** se ferme dès qu'elle est rangée : regarder une demi-seconde après, pas plus tard. Au-delà, c'est l'utilisateur ou l'app
+  qui l'a fermé, et recliquer le rouvrirait.
 - Un ordre direct laisse `NSApp.currentEvent` vide : les apps qui regardent l'événement l'ignorent, comme PasteNow.
 - Météo ne répond que par l'élément trouvé à sa place (`AXUIElementCopyElementAtPosition`), et son panneau se ferme si son icône est
   rangée (`needsIcon`).
@@ -151,20 +162,41 @@ reçoit tout : `AXUIElementCopyElementAtPosition` ne trouve plus les icônes, et
 - Ce que Tidybar y observe est trompeur (panneaux ailleurs, dessins absents) : elle n'y apprend ni façon d'ouvrir, ni interrupteur.
 
 ### L'écran
-- **Pastille d'activité** (bleue, d'`AXVisualSupportAgent`) : elle s'allume quand une app utilise l'accessibilité, et s'éteint 75 s après la
-  dernière fois. Elle devient alors une icône à droite de la flèche, et tout glisse de 35 points. Au début, Tidybar relisait
+- **Pastille d'activité** (bleue, d'`AXVisualSupportAgent`) : elle s'allume quand une app utilise l'accessibilité, et s'éteint 72 à 79 s après la
+  dernière fois. Elle devient alors une icône à droite de la flèche (des feuilles empilées et un curseur : « Contournement des protections système et des apps »), et tout glisse de 35 points. Au début, Tidybar relisait
   la barre à ce moment-là, ce qui rallumait la pastille : au repos, la flèche se voyait 1,4 s toutes les 76 s, sans fin. Donc :
   **au repos, ne jamais lire la barre**. macOS annonce le déplacement de notre icône dès le début (`OwnIcon.onMove`) : la flèche bouge
   d'autant, et le cache la suit (`ArrowCover.follow`).
-- **Pendant ce glissement** (0,33 s), on ne sait pas où est la flèche. `SlideCover` efface tout trait fin : il garde le plus sombre entre
-  le fond et le même fond décalé de 3,3 points (`compositingFilter` « darkenBlendMode », ou « lightenBlendMode » si la flèche est foncée,
-  ce que dit `OwnIcon.isOnDark`).
+- **Ouvrir la liste après une pause rallume cette pastille**, et tout glisse 60 à 100 ms plus tard. Le rideau photographiait la barre à ce moment-là : la
+  pastille à moitié apparue et des restes de flèche restaient à l'écran tant que la liste était ouverte. Maintenant, si des icônes vont sortir
+  (`willTakeOut`), Tidybar photographie la barre et pose le rideau **avant** de lire quoi que ce soit : la pastille et les icônes bougent ensemble derrière, et il n'y a
+  rien à attendre. Le rideau s'efface alors en fondu, car la barre a changé (`isOld`), et `catchUp` a déjà remis les « … » à leur place. Dans les autres cas,
+  `untilNothingSlides` attend la fin du glissement, et si la barre vient de bouger, `raiseCurtain` ne garde une photo que si la suivante est pareille.
+- **Afficher la liste occupe Tidybar 30 à 200 ms**, et ce que macOS annonce entre-temps n'est entendu qu'après. Après une pause, la barre n'est donc
+  lue qu'une fois la liste affichée : sinon la flèche partait sans que rien ne la suive.
+- **Les icônes et la flèche glissent comme un ressort** (`BarSpring`), mesuré image par image : pulsation de 13,25 par seconde, amortissement de 0,85, à
+  0,1 point près. Pour s'arrêter à un quart de point de sa place, la flèche met 0,5 s sur 35 points, et 0,76 s sur les 700 points d'un retournement.
+  Le rideau se levait 0,4 s après l'ordre de replier : la flèche dépassait encore son cache, qui l'étirait en traits clairs. Rouvrir la liste à
+  ce moment-là les figeait. `settledAt` attend maintenant le ressort.
+- **Pendant un glissement**, un verre suit la flèche avec le même ressort (`SlideCover`). Il efface tout trait fin : il garde le plus sombre entre
+  le fond et ce même fond pris 4,5 points à gauche et à droite (`compositingFilter` « darkenBlendMode », ou « lightenBlendMode » si la flèche est
+  foncée, ce que dit `OwnIcon.isOnDark`). Cinq pièges :
+  - une couche vivante ne prend rien au-delà de son bord : elle est donc plus large que ce qu'elle efface, avec une carte neutre sur ses deux bords ;
+  - posé après le départ de la flèche, il laisse le cache habituel l'étirer pendant une ou deux images. `expectSlide` le pose d'avance quand la
+    pastille va s'allumer (lecture après une pause) ou s'éteindre ;
+  - macOS part 5 à 30 ms après son annonce, selon les fois. Le verre efface donc 8 points de plus de chaque côté : sans eux, la flèche dépassait derrière les
+    « … » pendant 80 ms, trois fois sur cinq ;
+  - l'icône de cette pastille paraît, ou s'efface, juste sous la flèche : à 4,5 points d'un trait, on trouvait alors cette icône, et des morceaux de flèche
+    restaient. Pendant la première demi-seconde, le verre prend donc ses couleurs en haut et en bas de la barre (`Glass.bands`, comme le cache large) ;
+  - le cache habituel ne doit revenir que 0,7 s après le départ. Avant, la pointe de la flèche en dépasse d'une fraction de point.
 - **Dessins des icônes** (`IconGallery`), pour les interrupteurs seulement : `Glyph` détache l'icône sortie du fond d'écran. À l'ouverture de
   la liste, Tidybar les sort derrière le rideau si leur dessin manque ou date de plus d'une minute.
 - **L'info-bulle qui « revient sans arrêt »** (Snipaste) : quand une icône sort, derrière le rideau, sous le curseur, son app
   apprend qu'il est entré. Tant que la liste est ouverte, elle n'apprend pas qu'il est reparti : son info-bulle le suit et reste à l'écran,
   parfois plus de 30 s. `BarCurtain` retient donc la souris partout où des icônes glissent (`shields`). Mesuré avec une main qui balaie la barre :
   8 ouvertures sur 10 sans cette protection, 0 sur 26 avec.
+- Cette protection recouvre parfois les « … » : après une pause, la photo du rideau les montre à leur ancienne place, là où les icônes glissent. Un clic sur eux
+  s'y perdait. `curtain.onClick` le leur transmet.
 - Cette protection cache aussi les icônes à `AXUIElementCopyElementAtPosition`, qui répond alors « rien ». L'ouvrir sur l'icône visée
   (`BarCurtain.open`) pour la vérification et pour le clic, puis la refermer.
 - **Point d'enregistrement** : chaque capture le montre environ 3 s et décale l'heure de 3 points. Ne capturer que si quelque chose a changé.
@@ -231,7 +263,7 @@ reçoit tout : `AXUIElementCopyElementAtPosition` ne trouve plus les icônes, et
   rien. Quand F3 s'ouvre, un rectangle un peu plus clair ou plus foncé peut se voir une à deux images (30 à 50 ms) à gauche des « … ».
   Un bord en biais du fond d'écran y devient un léger trait vertical, et les « … » s'effacent un peu avant les icônes si Mission Control est ouvert
   lentement au trackpad.
-- Au-delà de 330 points d'icônes cachées, notre icône ne s'étire plus : Météo peut revenir dans la barre.
+- Au-delà de 280 points environ d'icônes cachées, macOS oublie les plus à gauche : elles restent dans la liste, et s'ouvrent 0,1 à 0,2 s plus tard.
 - En plein écran : Outlook s'ouvre sur un autre bureau, la barre rappelée par ⌥⌘B reste parfois affichée jusqu'au prochain geste vers le haut de
   l'écran, et après ⌥ clic macOS déplie et replie parfois la flèche tout seul.
 - AltTab et Xnip n'ont pas mis d'icône dans la barre pendant les essais : non vérifiées.

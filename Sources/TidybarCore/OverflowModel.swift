@@ -148,8 +148,10 @@ public enum OverflowModel {
 
     /// Icônes à montrer dans la liste, de gauche à droite, sans la nôtre : celles que la flèche repliée
     /// cache. Avec `leftOfOwn`, toutes celles à gauche de notre icône, même ressorties un moment.
-    /// `whole` : la lecture entière, pour les noms, si `root` n'en est qu'une copie.
-    public static func hiddenItems(in root: AXNode, of whole: AXNode? = nil, ownPID: Int32, ownName: String, leftOfOwn: Bool) -> [OverflowItem] {
+    /// `whole` : la lecture entière, pour les noms, si `root` n'en est qu'une copie. `nameOf` : le nom d'un processus, d'après le système. Quand il n'y a
+    /// qu'un bureau, la barre ne donne parfois celui de presque aucune app.
+    public static func hiddenItems(in root: AXNode, of whole: AXNode? = nil, ownPID: Int32, ownName: String, leftOfOwn: Bool,
+                                   nameOf: (Int32) -> String? = { _ in nil }) -> [OverflowItem] {
         guard let m = mainWindowIndex(in: root),
               let limit = hidingLimit(in: root, ownPID: ownPID, ownName: ownName, leftOfOwn: leftOfOwn) else { return [] }
         // Une copie de la barre ne donne pas toujours les noms : les prendre où ils sont, d'après le processus.
@@ -165,7 +167,7 @@ public enum OverflowModel {
             guard let icon = icon(in: group, notOf: root.pid), icon.pid != ownPID else { continue }
             let rank = count[icon.pid, default: 0]
             count[icon.pid] = rank + 1
-            let name = names[icon.pid] ?? icon.title
+            let name = names[icon.pid] ?? nameOf(icon.pid) ?? icon.title
             guard name.isEmpty == false, group.frame.minX < limit else { continue }
             found.append((group.frame.minX, OverflowItem(name: name, pid: icon.pid, rank: rank)))
         }
@@ -282,16 +284,15 @@ public enum OverflowModel {
 
     /// Longueur à donner à notre icône pour qu'elle ne tienne jamais entre l'encoche et ses voisines de droite,
     /// même quand la pastille d'activité n'est pas là. macOS la range alors derrière sa flèche, avec tout ce qui
-    /// est à sa gauche.
-    /// Nil si elle prendrait trop de place (`room`).
+    /// est à sa gauche. S'il n'y a pas la place pour toutes (`room`), il oublie les plus à gauche. Elles reviennent dès que la nôtre rétrécit.
+    /// Nil si même la nôtre, la plus à droite, n'y tiendrait pas.
     public static func stretchedLength(in root: AXNode, ownPID: Int32, ownName: String, notch: ClosedRange<CGFloat>) -> CGFloat? {
         guard let own = ownGroupFrame(in: root, ownPID: ownPID, ownName: ownName) else { return nil }
         let arrow = indicatorPath(in: root).flatMap { node(at: $0, in: root) }
         // Où commence la première icône à notre droite : 7 points séparent la flèche de ce qui la suit.
         let end = isOwnHidden(in: root, ownPID: ownPID, ownName: ownName) ? (arrow?.frame.maxX ?? own.maxX) + 7 : own.maxX
         let length = (end - notch.upperBound - (arrow?.frame.width ?? 18) - 6).rounded(.up)
-        let others = widthLeftOfOwn(in: root, ownPID: ownPID, ownName: ownName)
-        return length > 40 && others + length <= room(in: root, notch) ? length : nil
+        return length > 40 && length <= room(in: root, notch) ? length : nil
     }
 
     /// Place pour les icônes cachées : macOS ne garde que celles qui tiendraient à gauche de l'encoche une fois la flèche
@@ -506,6 +507,26 @@ public enum ArrowCoverGeometry {
     /// Rectangle relatif à l'écran qui le contient (pour la capture du fond d'écran).
     public static func displayLocal(_ r: CGRect, displayOrigin: CGPoint) -> CGRect {
         r.offsetBy(dx: -displayOrigin.x, dy: -displayOrigin.y)
+    }
+}
+
+/// Le ressort avec lequel macOS fait glisser les icônes et la flèche, mesuré image par image : il part très vite, dépasse un peu sa place, et y
+/// revient lentement.
+public enum BarSpring {
+    public static let speed = 13.25, damping = 0.85
+
+    /// Part du chemin parcourue au bout de ce temps, en secondes. Plus de 1 : la place est dépassée.
+    public static func progress(after time: Double) -> Double {
+        guard time > 0 else { return 0 }
+        let turn = speed * (1 - damping * damping).squareRoot(), pull = damping * speed
+        return 1 - exp(-pull * time) * (cos(turn * time) + pull / turn * sin(turn * time))
+    }
+
+    /// Temps au bout duquel ce qui part de `distance` points plus loin reste à moins d'un quart de point de sa place : le cache de la flèche n'en
+    /// supporte pas plus.
+    public static func settling(_ distance: Double) -> Double {
+        let widest = 1 / (1 - damping * damping).squareRoot()
+        return max(0, log(abs(distance) * widest / 0.25) / (damping * speed))
     }
 }
 

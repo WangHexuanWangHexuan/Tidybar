@@ -29,7 +29,8 @@ final class AppOpener {
     private var session = 0
     private var reveal = Reveal.nothing
     private var movedAt = Date.distantPast            // début du dernier mouvement
-    private var stillAt = Date.distantPast            // fin de son animation : les icônes ne glissent plus
+    private var stillAt = Date.distantPast            // fin de son animation : les icônes sont à leur place, à quelques points près
+    private var settledAt = Date.distantPast          // et cette fois tout à fait
     private var unfoldedIn = Set<Int>()               // copies de la barre dont Tidybar a déplié la flèche
     private var lastMove: Task<Void, Never>?          // un seul mouvement de la barre à la fois
     private var lastWish: Task<MenuBarAX.Spot?, Never>?      // une seule sortie ou rentrée d'icônes à la fois
@@ -40,9 +41,11 @@ final class AppOpener {
     private var chosenAt = Date()
     private var list: [OverflowItem]?
     private var lastBar: AXNode?                      // dernière lecture, repliée ou non
+    private var readAt = Date.distantPast             // quand
     private var isFull = false                        // presque plus de place derrière la flèche à cette lecture
     private var newFromApple: [String: Date] = [:]    // programmes d'Apple vus pour la première fois : à confirmer
     private var counted = Set<String>()               // apps ouvertes la dernière fois que toutes les icônes ont été vues
+    private var seen = Set<Int32>()                   // apps dont l'icône était dans la barre à cette lecture, cachée ou non
     private var failures: [String: Int] = [:]         // échecs de suite, par app
     private var unsure = Set<String>()                // apps pour lesquelles tout est à réessayer
     private var clickedOnce = Set<String>()           // apps ouvertes une seule fois par un vrai clic : l'ordre direct a pu tomber mal
@@ -62,6 +65,11 @@ final class AppOpener {
         self.journal = journal
         for old in ["openMethods", "needsIcon"] { defaults.removeObject(forKey: old) }   // appris par une ancienne version : à refaire
         cover.onRead = { [weak self] snap in self?.remember(snap) }
+        // Une icône est sortie sous les « … », et la souris y est retenue : un clic sur eux se perdait, tant que son panneau était ouvert ou que la barre
+        // n'était pas encore rangée.
+        curtain.onClick = { [weak self] in
+            if let self, abs(NSEvent.mouseLocation.x - self.cover.center.x) < 14 { self.cover.onClick() }
+        }
     }
 
     /// Au lancement : replier une flèche restée dépliée, par exemple si Tidybar a été coupée en pleine
@@ -93,11 +101,14 @@ final class AppOpener {
     private func remember(_ bar: AXNode, sure: Bool? = nil) {
         guard OverflowModel.itemPIDs(in: bar).isEmpty == false else { return }   // lecture ratée
         lastBar = bar
+        readAt = Date()
         // La copie du bureau à l'écran : avec de longs menus, une icône de plus est cachée dans l'un, et visible dans l'autre. Celle d'un bureau
         // où l'utilisateur n'est pas retourné garde parfois l'ancien état pendant des heures.
         let here = onScreen(bar) ?? bar
         if reveal == .nothing { cover.learn(from: bar) }
-        var now = OverflowModel.hiddenItems(in: here, of: bar, ownPID: ownPID, ownName: "Tidybar", leftOfOwn: cover.hidesNeighbours)
+        var now = OverflowModel.hiddenItems(in: here, of: bar, ownPID: ownPID, ownName: "Tidybar", leftOfOwn: cover.hidesNeighbours) {
+            NSRunningApplication(processIdentifier: $0)?.localizedName
+        }
         // Les apps d'Apple rangées dans la barre portent un nom technique : prendre celui de leur icône.
         for i in now.indices where key(of: now[i].pid)?.hasPrefix("com.apple.") == true {
             now[i].name = OverflowModel.buttonTitle(in: bar, now[i]) ?? now[i].name
@@ -122,6 +133,12 @@ final class AppOpener {
             sure && folded && OverflowModel.isVisible($0, in: here, ownPID: ownPID, ownName: "Tidybar", leftOfOwn: cover.hidesNeighbours)
         }
         if sure && folded && (ownHidden == false || isFull == false) { counted = Self.running }
+        // Une icône vient de disparaître, et son app est toujours là : l'utilisateur l'a peut-être glissée tout à gauche, où macOS l'a oubliée. Celle qui
+        // vient de se changer en pastille ne compte pas.
+        let pids = OverflowModel.itemPIDs(in: here)
+        let lost = seen.subtracting(pids).filter { pid in pid != ownPID && (list ?? []).contains { $0.pid == pid } == false }
+        if isFull, lost.contains(where: { key(of: $0).map { $0 != Self.pillProgram && pills.contains($0) == false } == true }) { counted = [] }
+        seen = pids
     }
 
     /// Programme de macOS qui affiche la pastille « contournement des protections ». Il n'a pas d'icône à lui.
@@ -163,11 +180,25 @@ final class AppOpener {
         let mine = session
         guard let root = MenuBarAX.root() else { return }
         cover.listOpens()
-        if reveal != .nothing { expireLater(mine) }   // liste revenue après une bascule : les icônes sont restées sorties
-        // Lancée ici, et non dans la tâche : elle ne démarre qu'une fois le menu affiché, 30 à 110 ms plus tard.
-        let bar = Task.detached(priority: .userInitiated) { await MenuBarAX.read(root) }
+        if reveal != .nothing || curtain.isUp { expireLater(mine) }   // liste rouverte aussitôt, ou revenue après une bascule : rien n'est encore rangé
+        // Après une pause, lire la barre y allume la pastille de macOS, et tout y glisse. Si des icônes vont sortir, photographier la barre avant : le rideau
+        // cachera tout cela, et il n'y aura rien à attendre.
+        let isRested = MenuBarAX.sinceUse > 60 && cover.isWide == false, strip = self.strip
+        let photo = isRested && willTakeOut ? Task.detached(priority: .userInitiated) { await BarCurtain.photograph(strip) } : nil
+        if photo != nil { cover.pause() }
+        // D'habitude, lire tout de suite : la tâche ne démarre qu'une fois le menu affiché, 30 à 110 ms plus tard. Après une pause, l'attendre : occupée à
+        // l'afficher, Tidybar apprendrait trop tard que la flèche part, et ne la cacherait plus.
+        let early = isRested ? nil : Task.detached(priority: .userInitiated) { await MenuBarAX.read(root) }
         reading = Task { @MainActor in
-            let bar = await bar.value
+            if let photo {
+                let image = await photo.value
+                guard mine == self.session else { return }
+                await self.raiseEarly(image, over: strip, mine)
+            }
+            guard mine == self.session else { return }
+            if self.curtain.isUp == false { self.cover.barWillBeRead() }
+            let bar: AXNode
+            if let early { bar = await early.value } else { bar = await MenuBarAX.read(root) }
             guard mine == self.session else { return }
             self.remember(bar)
             onList(self.hidden)
@@ -214,7 +245,11 @@ final class AppOpener {
             // Pour replier, lire la barre avant que notre icône change de taille : c'est elle qui dit si une copie est à jour.
             let toFold = folds && wanted != .everything ? self.arrowsToFold(in: await MenuBarAX.read(root)) : []
             self.own.makesRoom = wanted != .nothing
-            defer { self.stillAt = Date().addingTimeInterval(0.36) }
+            defer {
+                self.stillAt = Date().addingTimeInterval(0.36)
+                // La flèche fait jusqu'à 700 points quand elle se retourne ; sinon, à peu près la largeur de notre icône.
+                self.settledAt = Date().addingTimeInterval(BarSpring.settling(folds ? 700 : 250) + 0.03)
+            }
             guard folds else { return }
             if wanted == .everything {
                 self.unfoldedIn = await MenuBarAX.unfold(knowing: self.lastBar, root: root)
@@ -233,10 +268,22 @@ final class AppOpener {
         return OverflowModel.arrowsToFold(in: bar, unfolded: unfoldedIn, upToDate: upToDate)
     }
 
+    /// Façon dont cette app s'ouvre d'habitude. Ordre direct si on ne sait pas encore.
+    private func usual(_ item: OverflowItem) -> OpenMethod {
+        let key = key(of: item.pid)
+        return key.flatMap { switchMethod(for: $0) } ?? method(for: key) ?? .press
+    }
+
+    /// Vrai si la liste va sans doute faire sortir des icônes : pour les photographier, ou pour une ligne survolée.
+    private var willTakeOut: Bool {
+        guard own.hidesNeighbours, cover.isWide == false, isFullScreen == false, reveal == .nothing, curtain.isUp == false else { return false }
+        return needsPictures || hidden.contains { usual($0) != .press }
+    }
+
     /// Ligne survolée dans la liste : mettre d'avance la barre comme cette app en a besoin, derrière le rideau.
     func anticipate(_ item: OverflowItem) {
         guard opening == false else { return }
-        let mine = session, key = key(of: item.pid), method = key.flatMap { switchMethod(for: $0) } ?? method(for: key) ?? .press
+        let mine = session, method = usual(item)
         if method == .press && reveal == .nothing { return }
         Task { @MainActor in _ = await self.go(to: self.level(for: method), item, mine, needsCurtain: true) }
     }
@@ -389,19 +436,57 @@ final class AppOpener {
     private func raiseCurtain(needed: Bool, while isCurrent: () -> Bool) async -> Bool {
         guard curtain.coversAll == false else { return isCurrent() }
         await own.untilBarIsBack()
+        while curtain.isFading { try? await Task.sleep(nanoseconds: 10_000_000) }   // il serait sur la photo
+        await untilNothingSlides(while: isCurrent)
+        guard isCurrent() else { return false }
         cover.pause()
         let strip = self.strip
-        let image = await BarCurtain.photograph(strip)
+        var image = await BarCurtain.photograph(strip)
+        // La barre vient de bouger : la photo n'est bonne que si la suivante est pareille. La flèche y resterait sinon à moitié effacée.
+        let limit = Date().addingTimeInterval(0.6)
+        while own.wasMoving, cover.isWide == false, Date() < limit, isCurrent(), let strip, let first = image {
+            image = await BarCurtain.photograph(strip)
+            let dots = cover.center.x - strip.minX
+            if let image, BarCamera.areAlike(first, image, in: max(0, dots - 75)...min(strip.width, dots + 25), width: strip.width) { break }
+        }
         guard isCurrent() else { return false }
         guard let image, let strip else {
             if needed { cover.resume() }   // ne rien sortir sous les yeux de l'utilisateur
             return needed == false
         }
-        curtain.show(image, over: strip, icons: lastBar.flatMap { iconsZone(in: onScreen($0) ?? $0) })
+        await lay(image, over: strip, isOld: false)
+        return isCurrent()
+    }
+
+    /// Pose le rideau avec une photo faite avant que rien ne bouge.
+    @MainActor
+    private func raiseEarly(_ image: CGImage?, over strip: CGRect?, _ mine: Int) async {
+        guard let image, let strip else { return cover.resume() }
+        await lay(image, over: strip, isOld: true)
+        if mine == session { expireLater(mine) }
+    }
+
+    @MainActor
+    private func lay(_ image: CGImage, over strip: CGRect, isOld: Bool) async {
+        curtain.show(image, over: strip, icons: lastBar.flatMap { iconsZone(in: onScreen($0) ?? $0) }, isOld: isOld)
         cover.goUnderCurtain()
         // Une image d'écran : le rideau doit être posé avant que rien ne bouge, 30 ms plus tard au plus tôt.
         try? await Task.sleep(nanoseconds: 17_000_000)
-        return isCurrent()
+    }
+
+    /// Après une pause, lire la barre allume la pastille de macOS, et tout glisse. Photographiée à ce moment-là, la barre resterait ainsi sous les yeux
+    /// de l'utilisateur, la flèche à moitié effacée, tant que la liste est ouverte : attendre qu'elle ne bouge plus.
+    @MainActor
+    private func untilNothingSlides(while isCurrent: () -> Bool) async {
+        while isCurrent() {
+            let woke = MenuBarAX.wokeAt   // la pastille était peut-être déjà là : rien ne glissera
+            let end = own.slidAt > woke ? own.slidAt.addingTimeInterval(SlideCover.duration) : woke.addingTimeInterval(0.25)
+            guard case let rest = end.timeIntervalSinceNow, rest > 0 else { break }
+            try? await Task.sleep(nanoseconds: UInt64(min(rest, 0.02) * 1e9))
+        }
+        guard isCurrent(), own.slidAt > readAt, let root = MenuBarAX.root() else { return }
+        let bar = await MenuBarAX.read(root)   // les places lues avant ne sont plus bonnes
+        if OverflowModel.itemPIDs(in: bar).isEmpty == false { (lastBar, readAt) = (bar, Date()) }
     }
 
     /// Une liste laissée ouverte longtemps ne doit pas figer la barre : ranger après 20 s.
@@ -413,7 +498,7 @@ final class AppOpener {
         }
     }
 
-    /// Range tout, puis lève le rideau une fois l'animation de macOS finie (290 ms mesurés).
+    /// Range tout, puis lève le rideau une fois l'animation de macOS vraiment finie. Trop tôt, on verrait la flèche dépasser son cache.
     @MainActor
     private func tidy(_ mine: Int) async {
         guard mine == session else { return }
@@ -422,9 +507,10 @@ final class AppOpener {
             if curtain.isUp == false { cover.refreshSoon() }   // la flèche se retourne sous les yeux de l'utilisateur
         }
         await untilStill(folding: true)
+        if curtain.isUp { await untilNothingSlides(while: { mine == self.session }) }
         guard mine == session else { return }
-        curtain.hide()
         cover.resume()
+        curtain.hide()
         if let lastBar { _ = own.adapt(to: lastBar) }   // des icônes sont peut-être arrivées ou parties
         checkLater()
     }
@@ -434,7 +520,7 @@ final class AppOpener {
     private func untilStill(folding: Bool = false) async {
         while true {
             let isSlow = folding && isFullScreen && cover.barIsHidden == false
-            let rest = stillAt.addingTimeInterval(isSlow ? 0.45 : 0).timeIntervalSinceNow
+            let rest = (folding ? max(settledAt, stillAt.addingTimeInterval(isSlow ? 0.45 : 0)) : stillAt).timeIntervalSinceNow
             guard rest > 0 else { return }
             try? await Task.sleep(nanoseconds: UInt64(min(rest, 0.05) * 1e9))
         }
@@ -483,14 +569,15 @@ final class AppOpener {
             switch method {
             case .press:
                 _ = await go(to: .nothing, item, mine, needsCurtain: false)
-                if let lastBar, OverflowModel.iconPath(in: lastBar, item) == nil {
-                    // macOS a oublié son icône, faute de place : elle revient, toujours cachée, dès que la nôtre rétrécit.
-                    isOut = true
-                    guard await raiseCurtain(needed: false, while: { mine == self.session }) else { return }
-                    await move(to: .neighbours, mine, root: root)
-                    try? await Task.sleep(nanoseconds: 80_000_000)
+                isOut = lastBar.map { OverflowModel.iconPath(in: $0, item) == nil } ?? false
+                if isOut == false {
+                    opened = await press(target, at: nil, root: root)
+                    isOut = wasRefused   // la barre a été lue quand les icônes étaient sorties, et macOS vient d'oublier celle-ci en les rangeant
                 }
-                opened = await press(target, at: nil, root: root)
+                if isOut {
+                    guard await recallIcons(mine, root: root) else { return }
+                    opened = await press(target, at: nil, root: root)
+                }
             case .revealPress:
                 let spot = await go(to: level(for: method), item, mine, needsCurtain: false)
                 opened = await press(target, at: spot, root: root)
@@ -557,9 +644,12 @@ final class AppOpener {
             let clicks = ClickWatch()
             try? await Task.sleep(nanoseconds: 250_000_000)
             let shown = popups()   // relevé juste avant de ranger : un panneau déjà fermé l'a été par l'utilisateur
-            await tidy(mine)
-            guard mine == session else { return }
-            if shown.isEmpty || shown.isDisjoint(with: popups()) == false || clicks.seen { return }
+            let tidying = Task { @MainActor in await self.tidy(mine) }
+            // Un panneau qui a besoin de son icône se ferme dès qu'elle est rangée. Fermé plus tard, il l'est par l'utilisateur ou par l'app elle-même.
+            try? await Task.sleep(nanoseconds: isFullScreen ? 950_000_000 : 500_000_000)
+            let isClosed = shown.isEmpty == false && shown.isDisjoint(with: popups()) && clicks.seen == false
+            await tidying.value
+            guard mine == session, isClosed else { return }
             journal.note("\(target.name) : a besoin de son icône")
             suspects[target.key, default: 0] += 1
             // Une seule fois peut être un hasard : écran branché, app occupée…
@@ -633,13 +723,13 @@ final class AppOpener {
         return start < arrow ? start...arrow : nil
     }
 
-    /// Dit si l'utilisateur a cliqué dans une autre app depuis sa création : il a sans doute fermé lui-même le panneau. Les compteurs de
+    /// Dit si l'utilisateur a cliqué, ou appuyé sur une touche, dans une autre app depuis sa création : il a sans doute fermé lui-même le panneau. Les compteurs de
     /// macOS (`secondsSinceLastEventType`) le diraient jusqu'à deux secondes trop tard.
     private final class ClickWatch {
         private(set) var seen = false
         private var monitor: Any?
         init() {
-            monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in self?.seen = true }
+            monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] _ in self?.seen = true }
         }
         deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
     }
@@ -653,7 +743,20 @@ final class AppOpener {
             reply.answer = await MenuBarAX.pressIcon(target.item, at: spot, in: bar, root: root)
             reply.at = Date()
         }
-        return await reacted(target, after: reply)
+        let opened = await reacted(target, after: reply)
+        wasRefused = opened == false && reply.answer == .refused
+        return opened
+    }
+    private var wasRefused = false   // au dernier ordre direct, l'icône était introuvable
+
+    /// Fait revenir les icônes que macOS a oubliées, faute de place : elles reviennent, toujours cachées, dès que la nôtre rétrécit. Faux si l'utilisateur est
+    /// passé à autre chose.
+    @MainActor
+    private func recallIcons(_ mine: Int, root: AXUIElement) async -> Bool {
+        guard mine == session, await raiseCurtain(needed: false, while: { mine == self.session }) else { return false }
+        await move(to: .neighbours, mine, root: root)
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        return mine == session
     }
 
     private final class Reply { var answer: MenuBarAX.Answer?, at = Date() }
@@ -767,14 +870,37 @@ final class AppOpener {
     /// s'il change le dessin, il y a eu trois bascules, sinon une seule. Dans les deux cas, l'app finit comme voulu.
     @MainActor
     private func provesSwitch(_ target: Target, _ spot: MenuBarAX.Spot, _ before: Data, root: AXUIElement) async -> Bool {
-        guard let after = await look(of: spot), Self.differ(after, before) else { return false }
+        guard let after = await stillLook(of: spot), Self.differ(after, before) else { return false }
         _ = await MenuBarAX.pressIcon(target.item, at: nil, in: lastBar, root: root)
         try? await Task.sleep(nanoseconds: 200_000_000)
-        let answersOrders = await look(of: spot).map { Self.differ($0, after) } ?? false
+        let answersOrders = await stillLook(of: spot).map { Self.differ($0, after) } ?? false
         journal.note("\(target.name) : s'allume et s'éteint, \(answersOrders ? "sur ordre direct" : "par un vrai clic")")
         switches[target.key] = answersOrders ? .press : .revealClick
         signAt = Date()
         return true
+    }
+
+    /// L'ordre direct donné à un interrupteur : son app, et son dessin d'avant.
+    private var ordered: (key: String, picture: String, before: Glyph)?
+    /// Cet ordre n'a rien changé au dessin : Tidybar s'était trompée, cette app veut un vrai clic. Sans cela, elle ne basculerait plus jamais.
+    private func checkOrder() {
+        guard let (key, picture, before) = ordered, gallery.isStale(picture, after: 5) == false, let now = gallery.glyph(for: picture) else { return }
+        ordered = nil
+        guard now.hasFlipped(from: before) == false else { return }
+        journal.note("\(key) : l'ordre direct ne la bascule pas, un vrai clic la prochaine fois")
+        switches[key] = .revealClick
+    }
+
+    /// Le dessin, une fois qu'il ne change plus : une icône pressée reste allumée un instant, et une icône qui arrive finit de se placer.
+    private func stillLook(of spot: MenuBarAX.Spot) async -> Data? {
+        var last = await look(of: spot)
+        for _ in 0..<8 {
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            let now = await look(of: spot)
+            if let now, let last, Self.differ(now, last) == false { return now }
+            last = now
+        }
+        return last
     }
 
     /// Vrai si plus d'un centième du dessin a nettement changé : le fond d'écran, derrière, varie parfois un peu.
@@ -802,8 +928,13 @@ final class AppOpener {
         let picture = pictureKey(target.item)
         if method == .press {
             _ = await go(to: .nothing, target.item, mine, needsCurtain: false)
-            guard await MenuBarAX.pressIcon(target.item, at: nil, in: lastBar, root: root) != .refused else { return false }
-            if let picture { gallery.expire(picture) }   // son icône est restée cachée : la photographier au retour de la liste
+            var answer = await MenuBarAX.pressIcon(target.item, at: nil, in: lastBar, root: root)
+            if answer == .refused, await recallIcons(mine, root: root) { answer = await MenuBarAX.pressIcon(target.item, at: nil, in: nil, root: root) }
+            guard answer != .refused else { return false }
+            if let picture {
+                ordered = gallery.glyph(for: picture).map { (target.key, picture, $0) }
+                gallery.expire(picture)   // son icône est restée cachée : la photographier au retour de la liste
+            }
             try? await Task.sleep(nanoseconds: 50_000_000)
             return true
         }
@@ -947,8 +1078,8 @@ final class AppOpener {
         return shot
     }
 
-    /// Liste ouverte : sort un instant les icônes derrière le rideau, seulement s'il faut en photographier. Laisse la place à
-    /// toute app qui a besoin de la barre.
+    /// Liste ouverte : sort les icônes derrière le rideau, seulement s'il faut en photographier. Elles y restent, car ces apps ont besoin d'être
+    /// sorties : au choix, il ne reste qu'à cliquer. Les ranger pour une autre app prend bien moins de temps.
     @MainActor
     private func showcase(_ mine: Int) {
         guard mine == session, askedIn != mine, opening == false, reveal == .nothing, needsPictures else { return }
@@ -961,10 +1092,7 @@ final class AppOpener {
             guard isCurrent(), let root = MenuBarAX.root(), await self.raiseCurtain(needed: true, while: isCurrent) else { return nil }
             await self.move(to: .everything, mine, root: root)
             self.expireLater(mine)
-            Task { @MainActor in   // à part : une ligne survolée n'a pas à attendre la photo
-                await self.shootIcons(mine)
-                if isCurrent() { await self.move(to: .nothing, mine, root: root) }
-            }
+            Task { @MainActor in await self.shootIcons(mine) }   // à part : une ligne survolée n'a pas à attendre la photo
             return nil
         }
     }
@@ -977,6 +1105,7 @@ final class AppOpener {
         let move = movedAt, state = reveal
         func isStill() -> Bool { mine == session && move == movedAt && reveal == state && opening == false }
         await untilStill()
+        await untilNothingSlides(while: isStill)
         guard isStill(), let root = MenuBarAX.root() else { return false }
         let bar = await MenuBarAX.read(root)
         guard isStill(), let strip = OverflowModel.barFrame(in: bar) else { return false }
@@ -998,6 +1127,7 @@ final class AppOpener {
         }
         let start = Date(), changed = await shoot(icons, in: strip, isStill: isStill).changed
         journal.note("icônes photographiées en \(milliseconds(since: start)) ms : \(icons.count), dont \(changed.count) nouveaux dessins")
+        checkOrder()
         return isComplete
     }
 

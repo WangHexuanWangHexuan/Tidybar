@@ -183,6 +183,7 @@ final class ArrowCover: NSObject {
                 other.place()
             }
         }
+        let wasExpected = isSliding && Date().timeIntervalSince(glassAt) > Self.glassDelay
         slides += 1
         isSliding = true
         let mine = slides
@@ -191,14 +192,56 @@ final class ArrowCover: NSObject {
         } else {
             panel.orderOut(nil)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in   // le verre est à l'écran
-            guard let self, mine == self.slides else { return }
-            self.panel.orderOut(nil)
-            self.window.place()
+        func leaveGlass() {
+            panel.orderOut(nil)
+            window.place()
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + SlideCover.duration) { [weak self] in
+        if wasExpected { leaveGlass() } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.glassDelay) { [weak self] in
+                if mine == self?.slides { leaveGlass() }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + SlideCover.settling) { [weak self] in
             guard let self, mine == self.slides else { return }
             self.endSlide()
+        }
+    }
+
+    private var glassAt = Date.distantPast   // quand le verre a été posé d'avance
+    /// Temps qu'il met à paraître. D'ici là, le cache habituel reste.
+    private static let glassDelay = 0.03
+
+    /// À appeler avant de lire la barre : après une pause, cela allume la pastille d'activité, et la flèche glisse environ 100 ms plus tard.
+    func barWillBeRead() {
+        if MenuBarAX.sinceUse > 60 { expectSlide(within: 0.5) }
+    }
+
+    /// macOS éteint la pastille 72 à 79 s après le dernier usage de l'accessibilité : le verre est posé une seconde avant, à l'heure exacte, car `tick`
+    /// ne passe que toutes les 1,5 s.
+    private func expectPillOff(in delay: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, case let idle = MenuBarAX.sinceUse, (70.9..<75).contains(idle) else { return }
+            self.expectSlide(within: 80 - idle)
+        }
+    }
+
+    /// La pastille d'activité va s'allumer ou s'éteindre, d'ici ce délai. Le verre attend la flèche à sa place, sans que rien ne se voie. Posé trop tard, il
+    /// laisserait le cache habituel l'étirer en traits clairs.
+    private func expectSlide(within delay: Double) {
+        guard isEnabled, isWide == false, paused == false, isSliding == false, barIsChanging == false, isEntering == false, own.hidesNeighbours, hasLens,
+              panel.isVisible, lastRect.isNull == false, let lens = lens?.lens(dots: window.dots) else { return }
+        slides += 1
+        isSliding = true
+        glassAt = Date()
+        let mine = slides
+        slide.show(from: lastRect, to: lastRect, lens: lens, isLight: own.isOnDark ?? lens.isLight, in: lensSpace, desktop: desktop)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.glassDelay) { [weak self] in
+            guard let self, mine == self.slides else { return }
+            self.panel.orderOut(nil)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, mine == self.slides else { return }
+            self.endSlide()   // rien n'a bougé
         }
     }
 
@@ -462,9 +505,10 @@ final class ArrowCover: NSObject {
 
     /// Pendant une ouverture derrière le rideau : ne plus bouger.
     func pause() {
-        endSlide()
-        paused = true
+        if paused == false { midXBefore = lastOwnMidX }
+        paused = true   // le verre reste, s'il est là : lui seul cache bien une flèche qui vient d'arriver
     }
+    private var midXBefore: CGFloat?   // milieu de notre icône à ce moment-là, si le cache était à sa place
 
     /// Laisse la souris atteindre cette icône, si elle est sous les « … » ou sous le cache large : pour un clic simulé, ou pour demander à macOS ce qu'il
     /// toucherait. Nil : la retenir de nouveau.
@@ -490,11 +534,24 @@ final class ArrowCover: NSObject {
     var iconsAreOut: Bool { get { band.stepsAside } set { band.stepsAside = newValue } }
 
     func resume() {
+        catchUp()
         paused = false
         band.isUnderCurtain = false
         open(at: nil)
         lastOwnMidX = nil
         tick()
+    }
+
+    /// Pendant la pause, la pastille de macOS a pu arriver ou partir : la flèche a glissé comme notre icône. À faire avant que le rideau se lève.
+    private func catchUp() {
+        guard paused, isEnabled, isWide == false, isFolded, ownIsReliable, own.hidesNeighbours, own.isChanging == false, lastRect.isNull == false,
+              let now = own.midX, let last = midXBefore, case let shift = now - last, (1..<100).contains(abs(shift)) else { return }
+        for cover in [window] + windows.values.filter({ $0 !== window }) {
+            cover.shift(by: shift)
+            cover.place()
+        }
+        awayMidX = awayMidX.map { $0 + shift }
+        log("flèche en x \(Int(lastRect.minX)), derrière le rideau")
     }
 
     /// Milieu des « … » à l'écran (origine en haut à gauche), pour les essais.
@@ -553,6 +610,7 @@ final class ArrowCover: NSObject {
         }
         enterDesktop()
         guard paused == false, barIsChanging == false, own.isChanging == false, isSliding == false, isEntering == false else { return }
+        if case let idle = MenuBarAX.sinceUse, (69.4..<74).contains(idle) { return expectPillOff(in: max(0, 71 - idle)) }
         guard isEnabled, AXIsProcessTrusted(), CGPreflightScreenCaptureAccess() else {
             panel.orderOut(nil)
             return
@@ -579,6 +637,7 @@ final class ArrowCover: NSObject {
         guard reading == false else { return }
         guard let root = MenuBarAX.root() else { panel.orderOut(nil); return }
         reading = true
+        barWillBeRead()
         Task { @MainActor in
             let bar = await MenuBarAX.read(root)
             self.reading = false

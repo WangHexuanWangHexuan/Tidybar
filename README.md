@@ -5,7 +5,7 @@
 **English.** On macOS 27, menu bar icons that no longer fit are hidden behind an arrow. Tidybar replaces that arrow with a clean "…" and lists the hidden
 apps. Pick one and its menu or panel usually opens in 0.1 to 0.3 seconds. The menu bar does not jump and the pointer does not move.
 
-- Native Swift/AppKit app, no dependencies, about 5,800 lines, 72 unit tests.
+- Native Swift/AppKit app, no dependencies, about 6,200 lines, 75 unit tests.
 - Works in full screen, across several desktops and with an external display.
 - Apple does not document most of what this needs. How macOS behaves was measured on a real Mac, frame by frame: see [NOTES.md](NOTES.md) (in French).
 - I decided what it should do, directed the work and tested it on my own Mac. The code was written with Claude Code, Anthropic's AI coding tool.
@@ -14,7 +14,7 @@ apps. Pick one and its menu or panel usually opens in 0.1 to 0.3 seconds. The me
 cette flèche par « … ». Un clic affiche la liste des apps cachées. Choisir une app ouvre son menu ou son panneau, sans que la
 barre ni le curseur bougent.
 
-- App native en Swift/AppKit, sans dépendance, environ 5 800 lignes et 72 tests.
+- App native en Swift/AppKit, sans dépendance, environ 6 200 lignes et 75 tests.
 - Marche en plein écran, avec plusieurs bureaux et avec un écran externe.
 - Apple ne documente presque rien de ce qu'il faut pour y arriver. Tout a été mesuré sur un vrai Mac, image par image : voir [NOTES.md](NOTES.md).
 - J'ai décidé de ce que l'app doit faire, dirigé le travail et fait les essais sur mon Mac. Le code a été écrit avec Claude Code, l'outil de programmation d'Anthropic.
@@ -76,7 +76,8 @@ positions), avec une image de la barre, `Tidybar-barre.png`.
   l'encoche, et non sous les « … ».
 - Avec un écran externe, les pastilles de macOS (musique, micro…) ne se voient que sur lui, et pas sur l'écran du Mac.
 - En plein écran, quelques apps comme Outlook ouvrent leur panneau sur un autre bureau : c'est leur choix, même avec un vrai clic sur leur icône.
-- Avec beaucoup d'icônes cachées (plus d'une quinzaine), macOS en oublie. Tidybar les retrouve en ouvrant la liste, en une seconde au plus.
+- Avec beaucoup d'icônes cachées (une dizaine ou plus), macOS oublie les plus à gauche. Elles restent dans la liste, et s'ouvrent un peu moins vite
+  (environ 0,3 s).
 - Tidybar reconnaît une app qui s'allume et s'éteint en la voyant changer. D'ici là, la liste montre son image habituelle.
 - Tidybar s'appuie sur des fonctions de macOS qu'Apple ne documente pas : une mise à jour peut demander des corrections.
 - Sur un autre Mac, il faut compiler l'app là-bas. Pour la distribuer toute prête, il faudrait un compte développeur Apple.

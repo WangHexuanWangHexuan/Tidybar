@@ -28,8 +28,37 @@ enum MenuBarAX {
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.5)
     }
 
+    // MARK: - La pastille d'activité
+
+    private static let lock = NSLock()
+    private static var usedAt = Date.distantPast, woke = Date.distantPast
+
+    /// Premier usage de l'accessibilité après une pause. macOS allume alors sa pastille, 100 à 200 ms plus tard, et toutes les icônes glissent. Il
+    /// l'éteint 75 s après le dernier usage.
+    static var wokeAt: Date {
+        lock.lock()
+        defer { lock.unlock() }
+        return woke
+    }
+    /// Secondes depuis le dernier usage.
+    static var sinceUse: TimeInterval {
+        lock.lock()
+        defer { lock.unlock() }
+        return Date().timeIntervalSince(usedAt)
+    }
+    private static func noteUse() {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = Date()
+        if now.timeIntervalSince(usedAt) > 60 { woke = now }
+        usedAt = now
+    }
+
+    // MARK: - Lire
+
     /// Copie l'arbre, sans descendre dans les fenêtres des apps ni dans leurs menus (inutiles et lents).
     static func snapshot(_ e: AXUIElement, depth: Int = 0, maxDepth: Int = 5) -> AXNode {
+        if depth == 0 { noteUse() }
         var pid: pid_t = 0
         AXUIElementGetPid(e, &pid)
         let role = str(e, kAXRoleAttribute)
@@ -261,7 +290,8 @@ enum MenuBarAX {
     }
 
     private static func inBackground<T>(_ work: @escaping () -> T) async -> T {
-        await withCheckedContinuation { continuation in
+        noteUse()
+        return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInteractive).async { continuation.resume(returning: work()) }
         }
     }

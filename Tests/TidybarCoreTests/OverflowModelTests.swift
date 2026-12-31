@@ -81,6 +81,15 @@ final class OverflowModelTests: XCTestCase {
         XCTAssertFalse(OverflowModel.isExpanded(AXNode(role: "AXButton", desc: "Show menu bar items", identifier: "menu-bar-overflow-indicator")))
     }
 
+    /// Avec un seul bureau, macOS n'a donné que deux noms sur sept, le 30 décembre : cinq apps avaient quitté la liste.
+    func testAppSansNom_resteDansLaListe() {
+        let root = agentRoot([window([appGroup(834, "Tidybar", tidy), appGroup(872, "", outlook), appGroup(884, "", snip, w: 38), button(890, wechat, title: "Bulle"),
+                                      appGroup(900, "PasteNow", paste, w: 22), indicator(905, expanded: false), appGroup(930, "", caffeine)])])
+        let items = OverflowModel.hiddenItems(in: root, ownPID: tidy, ownName: "Tidybar", leftOfOwn: false) { [self.outlook: "Outlook", self.wechat: "WeChat"][$0] }
+        XCTAssertEqual(items.map(\.name), ["Outlook", "WeChat", "PasteNow"])   // le nom de l'app, pas celui de son dessin. Sans l'app inconnue du système, ni celle que l'on voit déjà
+        XCTAssertEqual(items.map(\.pid), [outlook, wechat, paste])
+    }
+
     func hidden(_ root: AXNode, leftOfOwn: Bool = false) -> [OverflowItem] {
         OverflowModel.hiddenItems(in: root, ownPID: tidy, ownName: "Tidybar", leftOfOwn: leftOfOwn)
     }
@@ -312,15 +321,14 @@ final class OverflowModelTests: XCTestCase {
         XCTAssertEqual(length(small), 160)
         XCTAssertEqual(length(stretched), 160)
         XCTAssertNil(length(small, 960))                       // presque pas de place : inutile de s'étirer
-        // Trop d'icônes à cacher : macOS en oublierait. Même réponse avant et après, pour ne pas alterner sans fin.
+        // Beaucoup d'icônes à cacher : macOS en oublie, mais jamais la nôtre. Même réponse avant et après, pour ne pas alterner sans fin.
         for root in [small, stretched] {
-            func with(_ n: Int) -> CGFloat? {
-                var more = root
-                more.children[0].children += (0..<n).map { appGroup(972, "App \($0)", 900 + Int32($0)) }
-                return length(more)
-            }
-            XCTAssertEqual(with(6), 160); XCTAssertNil(with(7))
+            var more = root
+            more.children[0].children += (0..<20).map { appGroup(972, "App \($0)", 900 + Int32($0)) }
+            XCTAssertEqual(length(more), 160)
         }
+        // À gauche de l'encoche, même la nôtre ne tiendrait pas toute seule.
+        XCTAssertNil(OverflowModel.stretchedLength(in: small, ownPID: tidy, ownName: "Tidybar", notch: 300...824))
         // Presque plein : macOS a pu oublier des icônes.
         func isFull(_ root: AXNode, _ n: Int) -> Bool {
             var more = root

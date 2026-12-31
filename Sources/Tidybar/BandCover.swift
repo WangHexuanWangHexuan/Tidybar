@@ -629,14 +629,7 @@ private final class BandView: NSView {
         Glass.withoutAnimation {
             func image(_ map: PixelGrid) -> CGImage? { BarCamera.image(from: map, in: space) }
             if bands.isEmpty {
-                bands = [
-                    Glass.bent(whole, group: "tidybar.haut", map: image(lens.top), amount: lens.reach),
-                    Glass.bent(whole, group: "tidybar.bas", map: image(lens.bottom), amount: -lens.reach),
-                ].compactMap { $0 }
-                for map in bands.compactMap({ $0.sublayers?.first }) {
-                    map.contentsScale = lens.scale
-                    map.contentsCenter = lens.center   // étirer le milieu, pas les bords fondus
-                }
+                bands = Glass.bands(lens, whole, group: "tidybar", in: space)
                 dots.contentsScale = lens.scale
             }
             for band in bands {

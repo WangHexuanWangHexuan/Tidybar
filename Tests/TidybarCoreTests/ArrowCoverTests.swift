@@ -32,4 +32,22 @@ final class ArrowCoverTests: XCTestCase {
                                                        displayOrigin: CGPoint(x: 1470, y: -1080)),
                        CGRect(x: 530, y: 1, width: 22, height: 30))
     }
+
+    /// Places de la flèche relevées sur un film à 60 images par seconde, le 30 décembre : elle est partie de 1013,4 vers 1048,6.
+    func testRessort_suitLaFlecheDeMacOS() {
+        let seen = [1020.90, 0, 1027.08, 1030.08, 1032.86, 1035.45, 1037.75, 1039.79, 1041.58, 1043.08, 1044.32, 1045.37, 1046.21, 1046.89, 1047.42, 1047.81,
+                    1048.13, 1048.32, 1048.49, 1048.58, 1048.62, 1048.63]
+        for (n, x) in seen.enumerated() where x > 0 {
+            XCTAssertEqual(1013.37 + 35.25 * BarSpring.progress(after: 0.061 + Double(n) / 60), x, accuracy: 0.3)
+        }
+        XCTAssertEqual(BarSpring.progress(after: -1), 0)
+    }
+    func testRessort_attendQueToutSoitPose() {
+        for distance in [35.0, 250, 700] {
+            let end = BarSpring.settling(distance)
+            for step in 0..<60 { XCTAssertLessThan(abs(BarSpring.progress(after: end + Double(step) / 60) - 1) * distance, 0.25) }
+        }
+        XCTAssertEqual(BarSpring.settling(700), 0.76, accuracy: 0.01)
+        XCTAssertEqual(BarSpring.settling(0.01), 0)
+    }
 }

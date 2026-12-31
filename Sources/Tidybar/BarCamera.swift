@@ -46,6 +46,15 @@ enum BarCamera {
         return drawn ? PixelGrid(width: w, height: h, bytes: bytes) : nil
     }
 
+    /// Vrai si rien n'a bougé d'une photo à l'autre, dans cette bande (en points, depuis leur bord gauche). `width` : leur largeur en points.
+    static func areAlike(_ a: CGImage, _ b: CGImage, in zone: ClosedRange<CGFloat>, width: CGFloat) -> Bool {
+        let space = CGColorSpaceCreateDeviceRGB(), scale = CGFloat(a.width) / width
+        let part = CGRect(x: zone.lowerBound * scale, y: 0, width: (zone.upperBound - zone.lowerBound) * scale, height: CGFloat(a.height)).integral
+        guard let a = a.cropping(to: part).flatMap({ pixels(of: $0, in: space) }), let b = b.cropping(to: part).flatMap({ pixels(of: $0, in: space) }),
+              a.bytes.count == b.bytes.count else { return false }
+        return zip(a.bytes, b.bytes).reduce(0) { $0 + (abs(Int($1.0) - Int($1.1)) > 12 ? 1 : 0) } < 10
+    }
+
     static func image(from grid: PixelGrid, in space: CGColorSpace) -> CGImage? {
         guard let provider = CGDataProvider(data: Data(grid.bytes) as CFData) else { return nil }
         return CGImage(width: grid.width, height: grid.height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: grid.width * 4,
